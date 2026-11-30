@@ -16,10 +16,10 @@ import { wrapOwnCv } from './lib/wrap.js';
 import { wordToPdf } from './lib/convert.js';
 import { acceptPass, currentUser, signOut, houseSignInUrl, houseReady, backupOn } from './lib/house.js';
 import { ask, parseJson, searchedUrls, searchErrors, ClaudeError, MODEL } from './lib/claude.js';
-import { SENIORITY, ANALYSIS_SYSTEM, ANALYSIS_SCHEMA, analysisMessage, VACANCY_SYSTEM, vacancyMessage, EMAIL_SYSTEM, emailMessage } from './lib/prompts.js';
+import { SENIORITY, ANALYSIS_SYSTEM, ANALYSIS_SCHEMA, analysisMessage, VACANCY_SYSTEM, vacancyMessage, TARGET_VACANCY_SYSTEM, targetVacancyMessage, EMAIL_SYSTEM, emailMessage } from './lib/prompts.js';
 import {
   sizeLimit, cvNumberSet, onlyCvNumbers, numbersIn, stripUnverifiedSentences,
-  checkAchievements, checkSellingPoints, checkCompanies, checkVacancies, houseStyle,
+  checkAchievements, checkSellingPoints, checkCompanies, checkVacancies, houseStyle, normaliseUrl, sameCompany,
 } from './lib/verify.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -123,10 +123,12 @@ api.post('/analyse', upload.single('cv'), async (req, res, next) => {
     });
     const raw = parseJson(result.text);
     const nums = cvNumberSet(cvText);
+    const fitting = checkCompanies(raw.targetCompanies, maxSize); // within the size limit, best fit first
+    const SHOW_COMPANIES = 10;
 
     const analysis = houseStyle({
       candidate: { ...raw.candidate, summary: stripUnverifiedSentences(raw.candidate.summary, nums) },
-      targetCompanies: checkCompanies(raw.targetCompanies, maxSize).map((c) => ({ ...c, whyFit: stripUnverifiedSentences(c.whyFit, nums) })),
+      targetCompanies: fitting.slice(0, SHOW_COMPANIES).map((c) => ({ ...c, whyFit: stripUnverifiedSentences(c.whyFit, nums) })),
       sellingPoints: checkSellingPoints(raw.sellingPoints, nums),
       achievements: checkAchievements(raw.achievements, nums),
       pitchGuide: {
@@ -147,7 +149,7 @@ api.post('/analyse', upload.single('cv'), async (req, res, next) => {
       analysis,
       cvText,
       filters: { maxSize, location },
-      removed: { companies: raw.targetCompanies.length - analysis.targetCompanies.length },
+      removed: { companies: raw.targetCompanies.length - fitting.length }, // too large or no size estimate
       terms: { on: termsReady, checked: Boolean(match), radarUrl },
       usage: { ...result.usage, cost_usd: result.cost, model: result.model },
     });
@@ -156,42 +158,69 @@ api.post('/analyse', upload.single('cv'), async (req, res, next) => {
   }
 });
 
-// 2. Find live vacancies with web search
+// 2. Find live vacancies with web search: a broad search, and (side by side) one search per target
+// company, so roles at the companies we suggested are not missed. Each search's vacancies are checked
+// against the URLs that same search actually returned (the no-invented-links rule).
 api.post('/vacancies', async (req, res, next) => {
   try {
-    const { headline, skills, companies } = req.body || {};
+    const { headline, skills } = req.body || {};
     if (!headline) return res.status(400).json({ error: 'Analyse a CV first.' });
     const maxSize = sizeLimit(req.body.maxSize);
     const location = String(req.body.location || '').trim().slice(0, 100);
     const level = SENIORITY.includes(req.body.level) ? req.body.level : '';
     const nums = cvNumberSet(String(req.body.cvText || '').slice(0, MAX_CV_CHARS));
+    const companies = (Array.isArray(req.body.companies) ? req.body.companies : [])
+      .map((c) => String(c || '').trim().slice(0, 100)).filter(Boolean).slice(0, 10);
+    const brief = { headline, skills, location, maxSize, level };
 
-    const result = await ask({
-      label: 'vacancies',
-      system: VACANCY_SYSTEM,
-      messages: [{ role: 'user', content: vacancyMessage({ headline, skills, location, maxSize, companies, level }) }],
-      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 10 }],
-      effort: 'medium',
-    });
-
-    const errors = searchErrors(result.blocks);
-    const seen = searchedUrls(result.blocks);
-    if (seen.size === 0 && errors.length) {
+    const search = async (label, system, content, maxUses) => {
+      const result = await ask({
+        label, system, messages: [{ role: 'user', content }],
+        tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxUses }],
+        effort: 'medium',
+      });
+      const seen = searchedUrls(result.blocks);
+      let found = [];
+      try { found = parseJson(result.text); } catch { found = []; }
+      found = Array.isArray(found) ? found : [];
+      return { result, seen, errors: searchErrors(result.blocks), found, kept: checkVacancies(found, seen, nums) };
+    };
+    const runs = await Promise.allSettled([
+      search('vacancies', VACANCY_SYSTEM, vacancyMessage(brief), 10),
+      companies.length ? search('vacancies_targets', TARGET_VACANCY_SYSTEM, targetVacancyMessage({ ...brief, companies }), companies.length) : null,
+    ]);
+    const done = runs.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
+    if (!done.length) throw runs.find((r) => r.status === 'rejected').reason;
+    const seenTotal = done.reduce((n, d) => n + d.seen.size, 0);
+    if (seenTotal === 0 && done.some((d) => d.errors.length)) {
+      const errors = [...new Set(done.flatMap((d) => d.errors))];
       return res.status(502).json({ error: `Web search did not work (${errors.join(', ')}). If this keeps happening, check web search is turned on for your Anthropic organisation.` });
     }
-    let found = [];
-    try {
-      found = parseJson(result.text);
-    } catch {
-      found = [];
+    const targetRun = companies.length && runs[1].status === 'fulfilled' ? runs[1].value : null;
+
+    // Target-company roles first, then the broad search; the same job once.
+    const merged = [];
+    const used = new Set();
+    for (const v of [...(targetRun ? targetRun.kept : []), ...(runs[0].status === 'fulfilled' ? runs[0].value.kept : [])]) {
+      const key = normaliseUrl(v.url);
+      if (used.has(key)) continue;
+      used.add(key);
+      const target = companies.find((c) => sameCompany(c, v.company));
+      merged.push(target ? { ...v, targetCompany: target } : v);
     }
     const match = await termsMatcher();
-    const vacancies = flagTerms(houseStyle(checkVacancies(Array.isArray(found) ? found : [], seen, nums)), match, (v) => ({ name: v.company, url: v.url }));
+    const flagged = flagTerms(houseStyle(merged), match, (v) => ({ name: v.company, url: v.url }));
+    const vacancies = [...flagged.filter((v) => v.targetCompany), ...flagged.filter((v) => !v.targetCompany)];
+
+    let usage = null;
+    for (const d of done) usage = mergeUsage(usage, d.result);
     res.json({
       vacancies,
+      // Each target company and how many suitable open roles were found there (only if the check ran).
+      companiesChecked: targetRun ? companies.map((name) => ({ name, roles: vacancies.filter((v) => v.targetCompany === name).length })) : null,
       terms: { on: termsReady, checked: Boolean(match), radarUrl },
-      checked: { returned: Array.isArray(found) ? found.length : 0, kept: vacancies.length, searchResults: seen.size },
-      usage: { ...result.usage, cost_usd: result.cost, model: result.model },
+      checked: { returned: done.reduce((n, d) => n + d.found.length, 0), kept: vacancies.length, searchResults: seenTotal },
+      usage,
     });
   } catch (err) {
     next(err);

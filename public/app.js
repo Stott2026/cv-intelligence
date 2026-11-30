@@ -5,7 +5,7 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-  var state = { code: '', analysis: null, cvText: '', filters: null, costs: {} };
+  var state = { code: '', analysis: null, cvText: '', filters: null, costs: {}, coArgs: null, companyRoles: null };
   var session = { signedIn: false, backup: false, signIn: null };
 
   // ---------- small helpers ----------
@@ -216,7 +216,9 @@
     if (c.location && c.location !== 'Not stated') skills.appendChild(el('span', { class: 'tag', text: c.location }));
 
     state.terms = data.terms || null;
-    renderCompanies(a.targetCompanies, data.filters, data.removed);
+    state.companyRoles = null; // filled in once the vacancy search has checked each company
+    state.coArgs = [a.targetCompanies, data.filters, data.removed];
+    renderCompanies.apply(null, state.coArgs);
     renderSelling(a.sellingPoints);
     renderAchievements(a.achievements);
     renderPitch(a.pitchGuide);
@@ -250,8 +252,19 @@
         el('p', { text: co.whyFit }),
         el('p', { class: 'meta', text: 'Size is Claude\'s estimate: ' + co.sizeBasis }),
         termsBadge(co.terms),
+        rolesLine(co.name),
       ]));
     });
+  }
+
+  // After the vacancy search: whether it found a suitable open role at this company.
+  function rolesLine(name) {
+    if (!state.companyRoles) return null;
+    if (!(name in state.companyRoles)) return null;
+    var n = state.companyRoles[name];
+    return n
+      ? el('p', { class: 'hiring' }, [el('span', { class: 'target-chip', text: 'Hiring' }), el('span', { text: n + (n === 1 ? ' suitable open role' : ' suitable open roles') + ' - see Live vacancies' })])
+      : el('p', { class: 'meta', text: 'No suitable open role found in this search.' });
   }
 
   function renderSelling(items) {
@@ -316,7 +329,7 @@
     var box = $('vacancies'); clear(box);
     $('vacAgain').hidden = true;
     $('count-vac').textContent = '…';
-    box.appendChild(el('div', { class: 'loading', role: 'status' }, [el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', { text: 'Searching the web for live vacancies. This can take a minute…' })]));
+    box.appendChild(el('div', { class: 'loading', role: 'status' }, [el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', { text: 'Searching the web for live vacancies and checking each target company. This can take a minute or two…' })]));
     try {
       var data = await api('vacancies', { json: {
         headline: a.candidate.headline, skills: a.candidate.skills, level: a.candidate.seniority, cvText: state.cvText,
@@ -325,6 +338,11 @@
       } });
       state.costs.vacancies = data.usage;
       renderVacancies(data);
+      if (data.companiesChecked && state.coArgs) {
+        state.companyRoles = {};
+        data.companiesChecked.forEach(function (c) { state.companyRoles[c.name] = c.roles; });
+        renderCompanies.apply(null, state.coArgs);
+      }
     } catch (err) {
       clear(box);
       box.appendChild(el('p', { class: 'error', text: err.message }));
@@ -342,6 +360,12 @@
       box.appendChild(el('p', { class: 'muted', text: 'No live vacancies matched these filters. Try again, or widen the company size or location.' }));
       return;
     }
+    var atTargets = data.vacancies.filter(function (v) { return v.targetCompany; }).length;
+    if (data.companiesChecked) {
+      box.appendChild(el('p', { class: 'rule', text: 'Each of the ' + data.companiesChecked.length + ' target companies was checked for open roles: ' + (atTargets
+        ? atTargets + (atTargets === 1 ? ' role is' : ' roles are') + ' at a target company (shown first).'
+        : 'none had a suitable open role this time.') }));
+    }
     var tnote = termsNote(data.vacancies);
     if (tnote) box.appendChild(el('p', { class: 'rule', text: 'Of these vacancies,' + tnote.replace(/ \(shown first\)/, ' (shown first)') }));
     var list = el('div', { class: 'vac-list' });
@@ -351,6 +375,7 @@
         el('h3', { text: v.title }),
         el('p', { class: 'meta', text: [v.company, v.location, v.posted].filter(Boolean).join(' · ') }),
         v.whySuitable ? el('p', { text: v.whySuitable }) : null,
+        v.targetCompany ? el('p', { class: 'hiring' }, [el('span', { class: 'target-chip', text: 'Target company' })]) : null,
         termsBadge(v.terms),
         link,
         el('p', { class: 'meta', text: new URL(v.url).hostname.replace(/^www\./, '') }),
