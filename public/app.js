@@ -356,6 +356,9 @@
   function renderVacancies(data) {
     var box = $('vacancies'); clear(box);
     $('count-vac').textContent = data.vacancies.length || '0';
+    if (data.targetCheckTimedOut) {
+      box.appendChild(el('p', { class: 'rule', text: 'The check of each target company took too long this time, so only the broad search is shown. Press Search again to retry it.' }));
+    }
     if (!data.vacancies.length) {
       box.appendChild(el('p', { class: 'muted', text: 'No live vacancies matched these filters. Try again, or widen the company size or location.' }));
       return;
