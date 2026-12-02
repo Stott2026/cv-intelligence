@@ -161,9 +161,15 @@ api.post('/analyse', upload.single('cv'), async (req, res, next) => {
 // 2. Find live vacancies with web search: a broad search, and (side by side) one search per target
 // company, so roles at the companies we suggested are not missed. Each search's vacancies are checked
 // against the URLs that same search actually returned (the no-invented-links rule).
-// Each vacancy search may take at most 6 minutes. Without a limit a slow target-company check ran past
-// 10 to 15 minutes and the page's connection was dropped (live, 1 December 2026), losing every result.
-const VACANCY_TIME_LIMIT_MS = 6 * 60 * 1000;
+// Each vacancy search may take at most 4 minutes: the browser drops a request that gets no answer within
+// 5 minutes (seen live, 2 December 2026). The target-company check is split into a few smaller searches run
+// side by side (up to 4 companies each), because one search for all 10 often took over 6 minutes.
+const VACANCY_TIME_LIMIT_MS = 4 * 60 * 1000;
+const TARGET_GROUP_SIZE = 4;
+function groupsOf(list, size) {
+  const count = Math.ceil(list.length / size);
+  return Array.from({ length: count }, (_, i) => list.filter((_, j) => j % count === i));
+}
 api.post('/vacancies', async (req, res, next) => {
   try {
     const { headline, skills } = req.body || {};
@@ -189,9 +195,10 @@ api.post('/vacancies', async (req, res, next) => {
       found = Array.isArray(found) ? found : [];
       return { result, seen, errors: searchErrors(result.blocks), found, kept: checkVacancies(found, seen, nums) };
     };
+    const groups = groupsOf(companies, TARGET_GROUP_SIZE);
     const runs = await Promise.allSettled([
       search('vacancies', VACANCY_SYSTEM, vacancyMessage(brief), 10),
-      companies.length ? search('vacancies_targets', TARGET_VACANCY_SYSTEM, targetVacancyMessage({ ...brief, companies }), companies.length) : null,
+      ...groups.map((g) => search('vacancies_targets', TARGET_VACANCY_SYSTEM, targetVacancyMessage({ ...brief, companies: g }), g.length + 1)),
     ]);
     const done = runs.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
     if (!done.length) {
@@ -204,12 +211,15 @@ api.post('/vacancies', async (req, res, next) => {
       const errors = [...new Set(done.flatMap((d) => d.errors))];
       return res.status(502).json({ error: `Web search did not work (${errors.join(', ')}). If this keeps happening, check web search is turned on for your Anthropic organisation.` });
     }
-    const targetRun = companies.length && runs[1].status === 'fulfilled' ? runs[1].value : null;
+    // The target companies whose search finished in time, and the vacancies those searches found.
+    const targetRuns = runs.slice(1).map((r, i) => ({ r, group: groups[i] })).filter((x) => x.r.status === 'fulfilled');
+    const checkedCompanies = companies.filter((c) => targetRuns.some((x) => x.group.includes(c)));
+    const targetKept = targetRuns.flatMap((x) => x.r.value.kept);
 
     // Target-company roles first, then the broad search; the same job once.
     const merged = [];
     const used = new Set();
-    for (const v of [...(targetRun ? targetRun.kept : []), ...(runs[0].status === 'fulfilled' ? runs[0].value.kept : [])]) {
+    for (const v of [...targetKept, ...(runs[0].status === 'fulfilled' ? runs[0].value.kept : [])]) {
       const key = normaliseUrl(v.url);
       if (used.has(key)) continue;
       used.add(key);
@@ -224,10 +234,10 @@ api.post('/vacancies', async (req, res, next) => {
     for (const d of done) usage = mergeUsage(usage, d.result);
     res.json({
       vacancies,
-      // Each target company and how many suitable open roles were found there (only if the check ran).
-      // True when the target-company check ran out of time (the broad search results are still shown).
-      targetCheckTimedOut: Boolean(companies.length && runs[1].status === 'rejected' && runs[1].reason?.timedOut),
-      companiesChecked: targetRun ? companies.map((name) => ({ name, roles: vacancies.filter((v) => v.targetCompany === name).length })) : null,
+      // How many target companies could not be checked because their search ran out of time.
+      targetsNotChecked: companies.length - checkedCompanies.length,
+      // Each checked target company and how many suitable open roles were found there.
+      companiesChecked: checkedCompanies.length ? checkedCompanies.map((name) => ({ name, roles: vacancies.filter((v) => v.targetCompany === name).length })) : null,
       terms: { on: termsReady, checked: Boolean(match), radarUrl },
       checked: { returned: done.reduce((n, d) => n + d.found.length, 0), kept: vacancies.length, searchResults: seenTotal },
       usage,
