@@ -161,6 +161,9 @@ api.post('/analyse', upload.single('cv'), async (req, res, next) => {
 // 2. Find live vacancies with web search: a broad search, and (side by side) one search per target
 // company, so roles at the companies we suggested are not missed. Each search's vacancies are checked
 // against the URLs that same search actually returned (the no-invented-links rule).
+// Each vacancy search may take at most 6 minutes. Without a limit a slow target-company check ran past
+// 10 to 15 minutes and the page's connection was dropped (live, 1 December 2026), losing every result.
+const VACANCY_TIME_LIMIT_MS = 6 * 60 * 1000;
 api.post('/vacancies', async (req, res, next) => {
   try {
     const { headline, skills } = req.body || {};
@@ -178,6 +181,7 @@ api.post('/vacancies', async (req, res, next) => {
         label, system, messages: [{ role: 'user', content }],
         tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxUses }],
         effort: 'medium',
+        timeLimitMs: VACANCY_TIME_LIMIT_MS,
       });
       const seen = searchedUrls(result.blocks);
       let found = [];
@@ -190,7 +194,11 @@ api.post('/vacancies', async (req, res, next) => {
       companies.length ? search('vacancies_targets', TARGET_VACANCY_SYSTEM, targetVacancyMessage({ ...brief, companies }), companies.length) : null,
     ]);
     const done = runs.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
-    if (!done.length) throw runs.find((r) => r.status === 'rejected').reason;
+    if (!done.length) {
+      const reason = runs.find((r) => r.status === 'rejected').reason;
+      if (reason?.timedOut) return res.status(504).json({ error: 'The vacancy search took too long this time. Please press Search again.' });
+      throw reason;
+    }
     const seenTotal = done.reduce((n, d) => n + d.seen.size, 0);
     if (seenTotal === 0 && done.some((d) => d.errors.length)) {
       const errors = [...new Set(done.flatMap((d) => d.errors))];
@@ -217,6 +225,8 @@ api.post('/vacancies', async (req, res, next) => {
     res.json({
       vacancies,
       // Each target company and how many suitable open roles were found there (only if the check ran).
+      // True when the target-company check ran out of time (the broad search results are still shown).
+      targetCheckTimedOut: Boolean(companies.length && runs[1].status === 'rejected' && runs[1].reason?.timedOut),
       companiesChecked: targetRun ? companies.map((name) => ({ name, roles: vacancies.filter((v) => v.targetCompany === name).length })) : null,
       terms: { on: termsReady, checked: Boolean(match), radarUrl },
       checked: { returned: done.reduce((n, d) => n + d.found.length, 0), kept: vacancies.length, searchResults: seenTotal },
