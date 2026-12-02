@@ -356,8 +356,8 @@
   function renderVacancies(data) {
     var box = $('vacancies'); clear(box);
     $('count-vac').textContent = data.vacancies.length || '0';
-    if (data.targetCheckTimedOut) {
-      box.appendChild(el('p', { class: 'rule', text: 'The check of each target company took too long this time, so only the broad search is shown. Press Search again to retry it.' }));
+    if (data.targetsNotChecked) {
+      box.appendChild(el('p', { class: 'rule', text: data.targetsNotChecked + (data.targetsNotChecked === 1 ? ' target company' : ' target companies') + ' could not be checked in time this run. Press Search again to retry.' }));
     }
     if (!data.vacancies.length) {
       box.appendChild(el('p', { class: 'muted', text: 'No live vacancies matched these filters. Try again, or widen the company size or location.' }));
@@ -365,7 +365,7 @@
     }
     var atTargets = data.vacancies.filter(function (v) { return v.targetCompany; }).length;
     if (data.companiesChecked) {
-      box.appendChild(el('p', { class: 'rule', text: 'Each of the ' + data.companiesChecked.length + ' target companies was checked for open roles: ' + (atTargets
+      box.appendChild(el('p', { class: 'rule', text: (data.targetsNotChecked ? data.companiesChecked.length + ' target ' + (data.companiesChecked.length === 1 ? 'company was' : 'companies were') : 'Each of the ' + data.companiesChecked.length + ' target companies was') + ' checked for open roles: ' + (atTargets
         ? atTargets + (atTargets === 1 ? ' role is' : ' roles are') + ' at a target company (shown first).'
         : 'none had a suitable open role this time.') }));
     }
