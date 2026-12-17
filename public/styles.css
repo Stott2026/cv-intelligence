@@ -62,7 +62,7 @@ h3 { font-weight: 600; font-size: 15px; margin: 0; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
 /* Logo: transparent PNGs, the right one for the background, no box behind them */
-.logo { height: 40px; width: auto; }
+.logo { height: 46px; width: auto; }
 .logo-dark { display: none; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .logo-light { display: none; }
@@ -185,7 +185,7 @@ ul.clean { list-style: none; margin: 0; padding: 0; display: flex; flex-directio
 
 @media (max-width: 480px) {
   .topbar { gap: 8px; }
-  .logo { height: 34px; }
+  .logo { height: 40px; }
   .brand-name { font-size: 16px; white-space: nowrap; }
   .brand-sub { display: none; }
   .ghost { padding: 6px 10px; font-size: 12px; }

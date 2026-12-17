@@ -43,6 +43,8 @@ Settings: `ANTHROPIC_API_KEY`, `HOUSE_URL` (needed for sign-in), optional `SESSI
 
 ## Brand
 
+Logo on screen (Ian, 17 December 2026): the page and the browser tab show the Stott and May **Group** logo from stottandmaygroup.com (`public/group-logo-on-light.svg` and `group-logo-on-dark.svg`; the Group's gradient heart as `favicon.png` and `apple-touch-icon.png`), as in the House and the other rooms. Documents for clients and candidates keep the Stott and May logo, so the old `public/logo-*.png` files stay: the PDFs and Word files read them.
+
 Stott and May brand, checked against the stott-and-may-brand skill in November 2026 with the same values as the House (`stott2026/the-house`, `web/src/styles/tokens.css`). All colours are tokens at the top of `public/styles.css`, with a light and a dark set.
 
 - Type: Manrope for headings and page text; Inter only inside cards, data and small labels. Eyebrows are Manrope Light (300), uppercase, letter-spacing 0.12em.
